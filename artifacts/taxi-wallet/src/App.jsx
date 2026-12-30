@@ -46,10 +46,23 @@ const load = () => {
       earnings: d.earnings || [],
       expenses: d.expenses || [],
       goal: d.goal || DEFAULT_GOAL,
+      shifts: d.shifts || [],
     };
   } catch {
-    return { earnings: [], expenses: [], goal: DEFAULT_GOAL };
+    return { earnings: [], expenses: [], goal: DEFAULT_GOAL, shifts: [] };
   }
+};
+
+const formatClock = (value) =>
+  new Date(value).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const formatDuration = (startedAt, endedAt, now = new Date()) => {
+  const minutes = Math.max(0, Math.floor((new Date(endedAt || now) - new Date(startedAt)) / 60000));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const rest = minutes % 60;
+  if (days > 0) return `${days} д ${hours} ч`;
+  if (hours > 0) return `${hours} ч ${rest} мин`;
+  return `${rest} мин`;
 };
 
 const S = {
@@ -76,8 +89,10 @@ export default function App() {
   const [initial] = useState(load);
   const [earnings, setEarnings] = useState(initial.earnings);
   const [expenses, setExpenses] = useState(initial.expenses);
+  const [shifts, setShifts] = useState(initial.shifts);
   const [goal, setGoal] = useState(initial.goal);
   const [modal, setModal] = useState(null);
+  const [finishShiftDialog, setFinishShiftDialog] = useState(false);
   const [amount, setAmount] = useState('');
   const [cat, setCat] = useState('fuel');
   const [tab, setTab] = useState('home');
@@ -86,21 +101,33 @@ export default function App() {
   const [goalDeadline, setGoalDeadline] = useState(initial.goal.deadline);
   const [saved, setSaved] = useState(false);
   const [storageError, setStorageError] = useState(false);
+  const [now, setNow] = useState(() => new Date());
 
   useEffect(() => { vk('VKWebAppInit'); }, []);
 
   useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ earnings, expenses, goal }));
+      localStorage.setItem(KEY, JSON.stringify({ earnings, expenses, goal, shifts }));
       setStorageError(false);
     } catch {
       setStorageError(true);
     }
-  }, [earnings, expenses, goal]);
+  }, [earnings, expenses, goal, shifts]);
 
-  const now = new Date();
   const today = ymd(now);
   const between = (arr, from, to) => arr.filter((x) => x.date >= from && x.date <= to);
+  const activeShift = shifts.find((shift) => !shift.endedAt) || null;
+
+  const shiftTotals = (shiftId) => {
+    const income = total(earnings.filter((entry) => entry.shiftId === shiftId));
+    const expensesTotal = total(expenses.filter((entry) => entry.shiftId === shiftId));
+    return { income, expenses: expensesTotal, net: income - expensesTotal };
+  };
 
   const todayE = total(between(earnings, today, today));
   const todayX = total(between(expenses, today, today));
@@ -112,7 +139,17 @@ export default function App() {
   const weekE = total(weekEarnings);
   const weekX = total(between(expenses, weekFrom, weekTo));
   const weekNet = weekE - weekX;
-  const weekShifts = new Set(weekEarnings.map((e) => e.date)).size;
+  const weekShiftRecords = shifts.filter((shift) => {
+    const shiftDate = ymd(new Date(shift.startedAt));
+    return shiftDate >= weekFrom && shiftDate <= weekTo;
+  });
+  const shiftDays = new Set(weekShiftRecords.map((shift) => ymd(new Date(shift.startedAt))));
+  const legacyShiftDays = new Set(
+    weekEarnings
+      .filter((earning) => !earning.shiftId && !shiftDays.has(earning.date))
+      .map((earning) => earning.date),
+  );
+  const weekShifts = weekShiftRecords.length + legacyShiftDays.size;
 
   const lastFrom = ymd(addDays(ws, -7));
   const lastTo = ymd(addDays(ws, -1));
@@ -135,14 +172,32 @@ export default function App() {
 
   const close = () => { setModal(null); setAmount(''); setCat('fuel'); };
 
+  const startShift = () => {
+    if (activeShift) return;
+    const shift = { id: Date.now(), startedAt: new Date().toISOString(), endedAt: null };
+    setShifts([shift, ...shifts]);
+    vk('VKWebAppTapticNotificationOccurred', { type: 'success' });
+  };
+
+  const finishShift = () => {
+    if (!activeShift) return;
+    const endedAt = new Date().toISOString();
+    setShifts(shifts.map((shift) =>
+      shift.id === activeShift.id ? { ...shift, endedAt } : shift,
+    ));
+    setFinishShiftDialog(false);
+  };
+
   const add = (raw) => {
     const a = Math.round(Number(String(raw).replace(',', '.')));
     if (!Number.isFinite(a) || a <= 0) return;
+    const recordedAt = new Date();
     const entry = {
       id: Date.now(),
-      date: ymd(new Date()),
+      date: ymd(recordedAt),
       amount: a,
-      time: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+      time: formatClock(recordedAt),
+      ...(activeShift ? { shiftId: activeShift.id } : {}),
     };
     if (modal === 'earning') {
       setEarnings([entry, ...earnings]);
@@ -181,7 +236,7 @@ export default function App() {
         <span style={{ fontSize: 22 }}>{c.emoji}</span>
         <div style={{ flex: 1 }}>
           <p style={{ fontWeight: 600 }}>{c.name}</p>
-          <p style={S.muted}>{x.time}</p>
+          <p style={S.muted}>{x.time}{x.shiftId ? ' · смена' : ''}</p>
         </div>
         <b style={{ color: income ? '#30d158' : '#ff453a' }}>{income ? '+' : '−'}{rub(x.amount)}</b>
         {pendingDelete === key ? (
@@ -212,6 +267,45 @@ export default function App() {
             <p style={{ fontSize: 13, opacity: 0.8 }}>Сегодня чистыми</p>
             <h2 style={{ fontSize: 40, fontWeight: 800 }}>{rub(todayE - todayX)}</h2>
             <p style={{ fontSize: 14 }}>Доход {rub(todayE)} · Расход {rub(todayX)}</p>
+          </div>
+
+          <div style={S.card} data-testid="card-current-shift">
+            {activeShift ? (
+              <>
+                <div style={S.row}>
+                  <div>
+                    <p style={S.muted}>Текущая смена</p>
+                    <h2 style={{ fontSize: 22, marginTop: 4 }}>Началась в {formatClock(activeShift.startedAt)}</h2>
+                  </div>
+                  <span style={{ color: '#30d158', fontWeight: 700 }}>● Идёт</span>
+                </div>
+                <p style={{ ...S.muted, marginTop: 8 }}>За рулём: {formatDuration(activeShift.startedAt, null, now)}</p>
+                <div style={{ ...S.row, marginTop: 14, alignItems: 'flex-start' }}>
+                  <div><p style={S.muted}>Доход</p><b style={{ color: '#30d158' }}>{rub(shiftTotals(activeShift.id).income)}</b></div>
+                  <div><p style={S.muted}>Расходы</p><b style={{ color: '#ff453a' }}>{rub(shiftTotals(activeShift.id).expenses)}</b></div>
+                  <div><p style={S.muted}>Чистыми</p><b>{rub(shiftTotals(activeShift.id).net)}</b></div>
+                </div>
+                <button
+                  data-testid="button-finish-shift"
+                  style={{ ...S.bigBtn, background: '#2c2c2e', color: '#fff', marginTop: 16, padding: 16, fontSize: 16 }}
+                  onClick={() => setFinishShiftDialog(true)}
+                >
+                  Завершить смену
+                </button>
+              </>
+            ) : (
+              <>
+                <p style={S.muted}>Смена не начата</p>
+                <p style={{ marginTop: 6, marginBottom: 14 }}>Добавленные сейчас доходы и расходы будут учтены отдельно от смен.</p>
+                <button
+                  data-testid="button-start-shift"
+                  style={{ ...S.bigBtn, background: '#30d158', color: '#000', padding: 18 }}
+                  onClick={startShift}
+                >
+                  Начать смену
+                </button>
+              </>
+            )}
           </div>
 
           <button style={{ ...S.bigBtn, background: '#30d158', color: '#000', marginBottom: 12 }} onClick={() => setModal('earning')}>+ Доход</button>
@@ -254,6 +348,36 @@ export default function App() {
             </div>
           ))
         )
+      )}
+
+      {tab === 'shifts' && (
+        <>
+          <div style={S.card}>
+            <p style={S.muted}>Смена учитывается с момента нажатия «Начать смену» до завершения. Записи, добавленные в это время, привязываются к ней.</p>
+          </div>
+          {shifts.length === 0 ? (
+            <p style={{ ...S.card, ...S.muted, textAlign: 'center' }}>Смен пока нет. Начните смену на главной странице — здесь появятся её время, доходы, расходы и итог.</p>
+          ) : (
+            [...shifts].sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt)).map((shift) => {
+              const totals = shiftTotals(shift.id);
+              const isActive = !shift.endedAt;
+              const date = new Date(shift.startedAt);
+              return (
+                <div key={shift.id} style={S.card} data-testid={`card-shift-${shift.id}`}>
+                  <div style={S.row}>
+                    <div>
+                      <p style={S.muted}>{date.toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'long' })}</p>
+                      <h3 style={{ marginTop: 4 }}>{formatClock(shift.startedAt)} — {shift.endedAt ? formatClock(shift.endedAt) : 'сейчас'}</h3>
+                    </div>
+                    <b style={{ color: totals.net >= 0 ? '#30d158' : '#ff453a' }}>{rub(totals.net)}</b>
+                  </div>
+                  <p style={{ ...S.muted, marginTop: 8 }}>{isActive ? 'В работе' : 'Длительность'} · {formatDuration(shift.startedAt, shift.endedAt, now)}</p>
+                  <p style={{ ...S.muted, marginTop: 8 }}>Доход {rub(totals.income)} · Расходы {rub(totals.expenses)}</p>
+                </div>
+              );
+            })
+          )}
+        </>
       )}
 
       {tab === 'goal' && (
@@ -314,9 +438,35 @@ export default function App() {
         </div>
       )}
 
+      {finishShiftDialog && activeShift && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, zIndex: 20 }}>
+          <div role="dialog" aria-modal="true" aria-labelledby="finish-shift-title" style={{ width: '100%', maxWidth: 440, background: '#1c1c1e', borderRadius: 20, padding: 22 }}>
+            <h2 id="finish-shift-title" style={{ fontSize: 22 }}>Завершить смену?</h2>
+            <p style={{ ...S.muted, marginTop: 8 }}>Длительность: {formatDuration(activeShift.startedAt, null, now)}</p>
+            <p style={{ marginTop: 8 }}>Итого чистыми: <b>{rub(shiftTotals(activeShift.id).net)}</b></p>
+            <div style={{ display: 'flex', gap: 10, marginTop: 20 }}>
+              <button
+                data-testid="button-cancel-finish-shift"
+                style={{ ...S.bigBtn, flex: 1, background: '#2c2c2e', color: '#fff', padding: 16, fontSize: 16 }}
+                onClick={() => setFinishShiftDialog(false)}
+              >
+                Продолжить
+              </button>
+              <button
+                data-testid="button-confirm-finish-shift"
+                style={{ ...S.bigBtn, flex: 1, background: '#ff453a', color: '#fff', padding: 16, fontSize: 16 }}
+                onClick={finishShift}
+              >
+                Завершить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <nav style={{ position: 'fixed', left: 0, right: 0, bottom: 0, background: '#1c1c1e', paddingBottom: 'env(safe-area-inset-bottom)' }}>
         <div style={{ display: 'flex', maxWidth: 480, margin: '0 auto' }}>
-          {[['home', '🏠', 'Главная'], ['history', '📒', 'История'], ['goal', '🎯', 'Цель']].map(([id, emoji, name]) => (
+          {[['home', '🏠', 'Главная'], ['shifts', '🚕', 'Смены'], ['history', '📒', 'История'], ['goal', '🎯', 'Цель']].map(([id, emoji, name]) => (
             <button key={id} style={{ ...S.tab, color: tab === id ? '#ffd60a' : '#8e8e93' }} onClick={() => { setTab(id); setPendingDelete(null); setSaved(false); }}>
               <div style={{ fontSize: 22 }}>{emoji}</div>{name}
             </button>
