@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Такси-Кошелёк"
+description = "Мобильный трекер доходов, расходов и целей для таксиста. Данные хранятся в localStorage."
+version = "1.0.0"
+id = "artifacts/taxi-wallet"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 23330
+
+[services.development]
+run = "pnpm --filter @workspace/taxi-wallet run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/taxi-wallet", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/taxi-wallet/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "23330"
+BASE_PATH = "/"
