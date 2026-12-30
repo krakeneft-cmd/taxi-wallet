@@ -97,6 +97,7 @@ export default function App() {
   const [cat, setCat] = useState('fuel');
   const [tab, setTab] = useState('home');
   const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleteShiftId, setDeleteShiftId] = useState(null);
   const [goalAmount, setGoalAmount] = useState(String(initial.goal.amount));
   const [goalDeadline, setGoalDeadline] = useState(initial.goal.deadline);
   const [saved, setSaved] = useState(false);
@@ -186,6 +187,13 @@ export default function App() {
       shift.id === activeShift.id ? { ...shift, endedAt } : shift,
     ));
     setFinishShiftDialog(false);
+  };
+
+  const deleteShift = (shiftId) => {
+    setShifts(shifts.filter((shift) => shift.id !== shiftId));
+    setEarnings(earnings.filter((entry) => entry.shiftId !== shiftId));
+    setExpenses(expenses.filter((entry) => entry.shiftId !== shiftId));
+    setDeleteShiftId(null);
   };
 
   const add = (raw) => {
@@ -373,6 +381,14 @@ export default function App() {
                   </div>
                   <p style={{ ...S.muted, marginTop: 8 }}>{isActive ? 'В работе' : 'Длительность'} · {formatDuration(shift.startedAt, shift.endedAt, now)}</p>
                   <p style={{ ...S.muted, marginTop: 8 }}>Доход {rub(totals.income)} · Расходы {rub(totals.expenses)}</p>
+                  <button
+                    data-testid={`button-delete-shift-${shift.id}`}
+                    aria-label={`Удалить смену ${formatClock(shift.startedAt)}`}
+                    style={{ ...S.bigBtn, background: '#2c2c2e', color: '#ff453a', padding: 14, fontSize: 15, marginTop: 14 }}
+                    onClick={() => setDeleteShiftId(shift.id)}
+                  >
+                    Удалить смену
+                  </button>
                 </div>
               );
             })
@@ -458,6 +474,33 @@ export default function App() {
                 onClick={finishShift}
               >
                 Завершить
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteShiftId !== null && shifts.some((shift) => shift.id === deleteShiftId) && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.75)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, zIndex: 30 }}>
+          <div role="dialog" aria-modal="true" aria-labelledby="delete-shift-title" data-testid="dialog-delete-shift" style={{ width: '100%', maxWidth: 440, background: '#1c1c1e', borderRadius: 20, padding: 22 }}>
+            <h2 id="delete-shift-title" style={{ fontSize: 22 }}>Удалить смену и записи?</h2>
+            <p style={{ ...S.muted, marginTop: 10 }}>
+              Будут удалены смена и все привязанные к ней доходы и расходы. Это действие нельзя отменить.
+            </p>
+            <div style={{ display: 'flex', gap: 10, marginTop: 20 }}>
+              <button
+                data-testid="button-cancel-delete-shift"
+                style={{ ...S.bigBtn, flex: 1, background: '#2c2c2e', color: '#fff', padding: 16, fontSize: 16 }}
+                onClick={() => setDeleteShiftId(null)}
+              >
+                Отмена
+              </button>
+              <button
+                data-testid="button-confirm-delete-shift"
+                style={{ ...S.bigBtn, flex: 1, background: '#ff453a', color: '#fff', padding: 16, fontSize: 16 }}
+                onClick={() => deleteShift(deleteShiftId)}
+              >
+                Удалить всё
               </button>
             </div>
           </div>
